@@ -16,7 +16,7 @@ Prototipo de corrección asistida para evaluaciones manuscritas de Circuitos Dig
 
 ## Archivos de entrada
 
-El repositorio contiene el código. Para ejecutar la prueba de concepto, coloca estos archivos en tu copia local, junto a los scripts:
+El repositorio contiene el código. Para ejecutar la prueba de concepto, coloca estos archivos en tu copia local, junto a los archivos:
 
 - `Prueba.pdf`: escaneo de la evaluación respondida.
 - `prueba_1A.pdf`: plantilla en blanco de la misma evaluación.
@@ -68,4 +68,3 @@ Cada ejecución del evaluador genera dos archivos con la misma marca de tiempo:
 - **TXT:** resumen de los puntajes por sección y total propuesto sobre 25.
 - **JSON:** detalle por criterio, evidencia de la respuesta y justificación del puntaje.
 
-Los dos desarrollos valen 5 puntos cada uno. Si la evidencia es insuficiente para evaluar un criterio, el informe lo deja pendiente de revisión docente.
