@@ -16,17 +16,17 @@ El sistema archiva los trazos en WebP sin pérdida y conserva una copia por plan
 
 ```powershell
 .\.venv\Scripts\python.exe .\recomponer.py --ejecucion ".\Resultados\PRUEBA1\datos\PRUEBA1" --salida ".\auditoria_PRUEBA1.pdf"
-.\.venv\Scripts\python.exe .\verificar_restauracion.py ".\Resultados2.zip" ".\Comprobacion_restauracion" --repeticiones 3
+.\.venv\Scripts\python.exe .\verificar_restauracion.py ".\Mi_respaldo.zip" ".\Comprobacion_restauracion" --repeticiones 3
 ```
 
-Usa rutas nuevas para las salidas. El verificador espera el respaldo de las diez pruebas de la evaluación, con los registros y las capas WebP en la estructura de `Resultados`. Comprueba la integridad de los archivos y la recomposición de las páginas.
+Usa rutas nuevas para las salidas. El verificador detecta las pruebas archivadas por el revisor y comprueba sus registros y capas. Al preparar el respaldo, conserva la estructura interna y la carpeta de plantillas compartidas. Comprueba la integridad de los archivos y la recomposición de las páginas.
 
 ### Restaurar y verificar el respaldo en Windows
 
-Coloca tu copia de `Resultados2.zip` sin descomprimir junto a `Comprobar.cmd`.
-Haz doble clic en `Comprobar.cmd`. Usa Python 3.11 o posterior e instala
-las dependencias de restauración si faltan. La comprobación funciona
-localmente y solo requiere el respaldo y los archivos del repositorio.
+Haz doble clic en `Comprobar.cmd` y elige un ZIP o una carpeta de respaldo.
+También puedes arrastrar el respaldo al lanzador. Usa el nombre que prefieras.
+Necesitas Python 3.11 o posterior. El lanzador instala las dependencias de
+restauración si faltan.
 
 El lanzador realiza tres restauraciones en carpetas nuevas y abre
 `Comprobacion_restauracion_<fecha>`. En `intento_1` quedan los PDF de
