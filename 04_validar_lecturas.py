@@ -7,12 +7,13 @@ from datetime import datetime
 from pathlib import Path
 
 import fitz
-import numpy as np
 from PIL import Image
+
+from almacenamiento import formato_capas, recomponer_pagina, ruta_plantilla
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMainWindow,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSplitter, QVBoxLayout, QWidget,
 )
@@ -30,7 +31,9 @@ class Ventana(QMainWindow):
     def __init__(self, carpeta):
         super().__init__()
         self.carpeta = carpeta
-        self.archivo = carpeta / "respuestas.json"
+        self.archivo = carpeta / "revision_en_curso.json"
+        if not self.archivo.exists():
+            escribir_json(self.archivo, json.loads((carpeta / "respuestas.json").read_text(encoding="utf-8-sig")))
         self.datos = json.loads(self.archivo.read_text(encoding="utf-8-sig"))
         preguntas = self.datos["preguntas"]
         if len(preguntas) != 17 or self.datos["estado"] == "leyendo":
@@ -70,6 +73,9 @@ class Ventana(QMainWindow):
         self.reconstruccion = QCheckBox("Ver reconstrucción desde los trazos")
         self.reconstruccion.toggled.connect(self.mostrar_imagen)
         barra.addWidget(self.reconstruccion)
+        self.zonas = QComboBox()
+        self.zonas.currentIndexChanged.connect(self.mostrar_imagen)
+        barra.addWidget(self.zonas)
         barra.addStretch()
         for etiqueta, factor in [("−", 0.8), ("+", 1.25)]:
             boton = QPushButton(etiqueta)
@@ -152,6 +158,13 @@ class Ventana(QMainWindow):
         )
         self.progreso.setValue(listas)
         self.progreso.setFormat(f"{listas} de {len(self.orden)} partes revisadas")
+        self.zonas.blockSignals(True)
+        self.zonas.clear()
+        self.zonas.addItem("Respuesta completa", None)
+        for clave, caja in actual.get("detalle_modelo", {}).get("zonas_px", {}).items():
+            if caja:
+                self.zonas.addItem("Ampliar " + clave, caja)
+        self.zonas.blockSignals(False)
         self.finalizar.setEnabled(listas == len(self.orden))
         self.mostrar_imagen()
 
@@ -164,28 +177,20 @@ class Ventana(QMainWindow):
                 vista = fuente.convert("L")
         else:
             numero = pregunta["pagina"]
-            trazos = self.carpeta / "trazos"
-            formato = json.loads((trazos / "formato.json").read_text())
-            escala = formato["escala"]
-            with fitz.open(self.carpeta / "plantilla.pdf") as pdf:
-                pix = pdf[numero - 1].get_pixmap(
-                    matrix=fitz.Matrix(escala, escala),
-                    colorspace=fitz.csGRAY, alpha=False,
-                )
-            base = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
-            with Image.open(trazos / f"pagina_{numero:02}.png") as capa:
-                tinta = np.asarray(capa, dtype=np.int16)
-            pagina = Image.fromarray(
-                np.clip(base.astype(np.int16) - tinta, 0, 255).astype(np.uint8)
-            )
+            formato = formato_capas(self.carpeta)
+            with fitz.open(ruta_plantilla(self.carpeta, formato)) as pdf:
+                pagina = recomponer_pagina(pdf[numero - 1], self.carpeta, numero, formato)
             x0, y0, x1, y1 = pregunta["caja"]
             vista = pagina.crop((round(x0 * pagina.width), round(y0 * pagina.height),
                                  round(x1 * pagina.width), round(y1 * pagina.height)))
 
+        caja = self.zonas.currentData()
+        if caja:
+            vista = vista.crop(tuple(caja))
         gris = vista.convert("L")
         imagen = QImage(gris.tobytes(), gris.width, gris.height, gris.width,
                         QImage.Format.Format_Grayscale8).copy()
-        ancho = max(1, round(min(680, gris.width) * self.zoom))
+        ancho = max(1, round((680 if caja else min(680, gris.width)) * self.zoom))
         pixmap = QPixmap.fromImage(imagen).scaledToWidth(
             ancho, Qt.TransformationMode.SmoothTransformation
         )
@@ -267,17 +272,13 @@ class Ventana(QMainWindow):
             QMessageBox.information(self, "Edición pendiente",
                                     "Guarda la edición antes de exportar.")
             return
-        destino, _ = QFileDialog.getSaveFileName(
-            self, "Exportar revisión",
-            str(self.carpeta / "respuestas_validadas.json"), "JSON (*.json)",
-        )
-        if not destino:
-            return
+        destino = self.carpeta / "respuestas_validadas.json"
         datos = dict(self.datos, estado="confirmada")
         escribir_json(Path(destino), datos)
         escribir_json(self.archivo, datos)
         self.datos = datos
         QMessageBox.information(self, "Revisión confirmada", f"JSON guardado en:\n{destino}")
+        self.close()
 
     def closeEvent(self, evento):
         if self.descartar_edicion():

@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 from PIL import Image
 
+from almacenamiento import ruta_plantilla
+
 # Contexto de la plantilla distribuida. Una región con enunciado propio tiene prioridad.
 HUELLA_PLANTILLA = "ff267493ca3f73b718ada9bee389be139cc5f74818285c34958a6bfa19f59ca9"
 CONSIGNAS = {
@@ -27,6 +29,8 @@ def consultar(imagen, instruccion, modelo):
                "images": [base64.b64encode(buffer.getvalue()).decode("ascii")]}
     cuerpo = {"model": modelo, "stream": False, "format": "json",
               "options": {"temperature": 0}, "messages": [mensaje]}
+    if modelo == "qwen3.5:4b":
+        cuerpo["think"] = False
     peticion = Request("http://127.0.0.1:11434/api/chat",
                        data=json.dumps(cuerpo).encode(), headers={"Content-Type": "application/json"})
     with urlopen(peticion, timeout=600) as respuesta:
@@ -55,6 +59,42 @@ def parte(valor, bruto):
 def graficos(respuesta):
     valor = respuesta.get("graficos")
     return [g for g in valor if isinstance(g, dict)] if isinstance(valor, list) else []
+
+
+def diagramas(respuesta):
+    return [
+        grafico for grafico in graficos(respuesta)
+        if not re.search(r"tabla|ecuaci[oó]n|expresi[oó]n|f[oó]rmula",
+                         str(grafico.get("tipo") or ""), re.I)
+    ]
+
+
+def elemento_visible(elemento):
+    if isinstance(elemento, str):
+        return elemento.strip()
+    if not isinstance(elemento, dict):
+        return ""
+    campos = []
+    for clave, valor in elemento.items():
+        textos = cadenas(valor)
+        if textos:
+            campos.append(f"{clave.replace('_', ' ')}: {', '.join(textos)}")
+    return " · ".join(campos)
+
+
+def elementos_visibles(grafico):
+    valor = grafico.get("elementos")
+    if not isinstance(valor, list):
+        valor = [valor]
+    return [texto for elemento in valor if (texto := elemento_visible(elemento))]
+
+
+def extremo_visible(valor):
+    if not isinstance(valor, str) or valor.strip().lower() in (
+        "", "?", "[?]", "desconocido", "desconocida", "ilegible",
+    ):
+        return "[?]"
+    return valor.strip()
 
 
 def mostrar_tabla(tabla):
@@ -118,6 +158,27 @@ def procedimiento_visible(escritura, tablas, resultado):
     return pasos
 
 
+def zona(imagen, valor):
+    """Coordenadas del modelo en milésimas, con margen para conservar extremos."""
+    if not isinstance(valor, list) or len(valor) != 4 or any(type(n) not in (int, float) or not 0 <= n <= 1000 for n in valor):
+        return None
+    x, y, u, v = valor
+    if u <= x or v <= y:
+        return None
+    w, h = imagen.size
+    caja = [round(max(0, x-18)*w/1000), round(max(0, y-18)*h/1000),
+            round(min(1000, u+18)*w/1000), round(min(1000, v+18)*h/1000)]
+    return caja if caja[2]-caja[0] >= 12 and caja[3]-caja[1] >= 12 else None
+
+
+def ampliar(imagen, caja):
+    recorte = imagen.crop(caja)
+    escala = min(2, 1600/max(recorte.size))
+    if escala > 1:
+        return recorte.resize(tuple(round(n*escala) for n in recorte.size), Image.Resampling.LANCZOS)
+    return recorte
+
+
 def leer_desarrollo(imagen, modelo, enunciado="", requiere_grafico=None):
     contexto = f"Enunciado de referencia: {enunciado or '(no disponible)'}. "
     escritura = consultar(imagen, contexto +
@@ -133,20 +194,33 @@ def leer_desarrollo(imagen, modelo, enunciado="", requiere_grafico=None):
     bloques = []
     tablas = escritura.get("tablas")
     tablas = tablas if isinstance(tablas, list) else []
-    resultado = cadenas(escritura.get("resultado_enmarcado")) or cadenas(escritura.get("resultado_final"))
-    if not resultado:
-        foco = consultar(imagen,
-            'Examina solo el resultado final que el estudiante destacó dentro de un recuadro '
-            'en esta imagen. Copia literalmente su contenido, conservando signos y mayúsculas. '
-            'Devuelve {"texto":null} si no hay un resultado enmarcado legible. '
-            'No calcules la solución ni copies flechas externas. Responde en formato JSON.', modelo)
-        detalle["lectura_del_recuadro"] = foco
-        resultado = cadenas(foco.get("texto"))
+    ubicaciones = consultar(imagen, contexto +
+        'Localiza el resultado final del alumno según la consigna y cualquier diagrama manuscrito. '
+        'Devuelve {"resultado":caja o null,"dibujo":caja o null}. Cada caja es [izquierda,arriba,derecha,abajo] '
+        'en escala 0 a 1000 con origen arriba a la izquierda. Incluye el rótulo y el texto adyacente, '
+        'o el recuadro individual del resultado. El borde de la página no identifica un resultado. '
+        'Excluye operaciones auxiliares, tablas y dibujos impresos. Incluye todos los cables del diagrama.', modelo)
+    cajas = {k: zona(imagen, ubicaciones.get(k)) for k in ("resultado", "dibujo")}
+    detalle["zonas_px"] = cajas
+    resultado = []
+    rotulo = ""
+    if cajas["resultado"]:
+        foco = consultar(ampliar(imagen, cajas["resultado"]), contexto +
+            'Lee este recorte. Devuelve {"marca":"rotulo" o "recuadro" o "ninguna",'
+            '"rotulo":texto literal o null,"texto":texto junto al rótulo o dentro del recuadro, o null}. '
+            'El rótulo debe identificar la respuesta solicitada. Un cálculo lateral aislado no es un resultado. '
+            'Conserva signos, mayúsculas y errores del alumno. Usa [?] para caracteres ilegibles.', modelo)
+        detalle["lectura_resultado"] = foco
+        rotulo = " ".join(cadenas(foco.get("rotulo")))
+        if foco.get("marca") == "recuadro" or (foco.get("marca") == "rotulo" and rotulo):
+            resultado = cadenas(foco.get("texto"))
     pasos = procedimiento_visible(escritura, tablas, resultado)
     if pasos:
         bloques.append("Procedimiento\n" + "\n".join(pasos))
     for i, tabla in enumerate(tablas, 1):
         bloques.append(f"Tabla {i}\n" + mostrar_tabla(tabla))
+    if rotulo and cajas["resultado"]:
+        bloques.append("Rótulo observado\n" + rotulo)
     if resultado:
         bloques.append("Resultado escrito\n" + "\n".join(resultado))
     else:
@@ -155,36 +229,43 @@ def leer_desarrollo(imagen, modelo, enunciado="", requiere_grafico=None):
     if dudas:
         bloques.append("Dudas de lectura\n" + "\n".join(dudas))
 
+    instruccion_dibujo = contexto + (
+        'Busca cualquier diagrama manuscrito del estudiante. Usa {"graficos":[]} '
+        'si la imagen no contiene ninguno. Distingue las figuras impresas, tablas y ecuaciones. '
+        'Devuelve "graficos" como lista de objetos con "tipo", "elementos" y "conexiones". '
+        'Identifica también figuras parciales aunque haya cables difíciles de seguir. '
+        'Cada conexión lleva "origen" y "destino". Usa [?] para los extremos no legibles '
+        'y anota los cruces, símbolos o compuertas dudosos en "dudas". '
+        'Sigue los trazos visibles sin deducir conexiones a partir de las expresiones.'
+    )
     if requiere_grafico is None:
-        requiere_grafico = bool(re.search(r"dibuj|diagram|gr[aá]fic|esquem", enunciado, re.I))
-    estado = "requiere_revision" if bloques else "inconclusa"
-    if requiere_grafico or escritura.get("estado_grafico") in ("observado", "incierto") or not enunciado:
-        dibujo = consultar(imagen, contexto +
-            'Inspecciona el dibujo manuscrito en la región completa. Las ecuaciones y las tablas '
-            'ya se transcribieron. Busca solo diagramas dibujados por el estudiante y distingue '
-            'las figuras impresas. Devuelve "graficos": lista de objetos con "tipo", "ubicacion", '
-            '"elementos" (lista de símbolos visibles), "conexiones" (lista de objetos con "origen" '
-            'y "destino", uno por cable o flecha) y "dudas" (lista de textos). Para otros diagramas '
-            'describe sus relaciones visibles. Usa [?] si un extremo no se distingue. '
-            'No deduzcas conexiones a partir de las expresiones.', modelo)
-        detalle["lectura_grafica"] = dibujo
+        requiere_grafico = bool(re.search(r"dibuj|diagram|gr[aá]fic|esquem|circuit", enunciado, re.I))
+    estado = "requiere_revision"
+    if cajas["dibujo"]:
+        dibujo = consultar(ampliar(imagen, cajas["dibujo"]), instruccion_dibujo, modelo)
+        if not any(g.get("elementos") or g.get("conexiones") for g in diagramas(dibujo)):
+            detalle["lectura_dibujo_ampliado"] = dibujo
+            dibujo = consultar(imagen, instruccion_dibujo, modelo)
+    else:
+        dibujo = consultar(imagen, instruccion_dibujo, modelo)
+
+    detalle["lectura_grafica"] = dibujo
+    if graficos(dibujo) or requiere_grafico or "salida_sin_estructurar" in dibujo:
         vistas = []
         hay_conexion = False
-        for grafico in graficos(dibujo):
+        for grafico in diagramas(dibujo):
             tipo = str(grafico.get("tipo") or "Dibujo")
-            if re.search(r"tabla|ecuaci[oó]n|expresi[oó]n|f[oó]rmula", tipo, re.I):
-                continue
             lineas = [tipo]
             lineas.extend(cadenas(grafico.get("ubicacion")))
-            elementos = cadenas(grafico.get("elementos"))
+            elementos = elementos_visibles(grafico)
             if elementos:
                 lineas.extend(["Elementos", *["- " + texto for texto in elementos]])
             conexiones = grafico.get("conexiones", [])
             if isinstance(conexiones, list):
                 for conexion in conexiones:
                     if isinstance(conexion, dict):
-                        origen = conexion.get("origen") or "[?]"
-                        destino = conexion.get("destino") or "[?]"
+                        origen = extremo_visible(conexion.get("origen"))
+                        destino = extremo_visible(conexion.get("destino"))
                         lineas.append(f"- {origen} → {destino}")
                         hay_conexion |= "[?]" not in (origen, destino)
                     elif isinstance(conexion, str) and conexion.strip():
@@ -192,10 +273,10 @@ def leer_desarrollo(imagen, modelo, enunciado="", requiere_grafico=None):
             for duda in cadenas(grafico.get("dudas")):
                 lineas.append("Duda: " + duda)
             vistas.append("\n".join(lineas))
-        if vistas or requiere_grafico:
+        if vistas or requiere_grafico or "salida_sin_estructurar" in dibujo:
             bloques.append("Interpretación del dibujo\n" +
                            ("\n\n".join(vistas) or "Pendiente: comprobar el dibujo en el escaneo."))
-        if (vistas or requiere_grafico) and not hay_conexion:
+        if (vistas or requiere_grafico or "salida_sin_estructurar" in dibujo) and not hay_conexion:
             estado = "interpretacion_inconclusa"
     salida = parte("\n\n".join(bloques), detalle)
     salida["estado_lectura"] = estado
@@ -205,8 +286,20 @@ def leer_desarrollo(imagen, modelo, enunciado="", requiere_grafico=None):
 def leer(imagen, tipo, pid, modelo, enunciado="", requiere_grafico=None):
     if tipo == "desarrollo":
         return leer_desarrollo(imagen, modelo, enunciado, requiere_grafico)
-    if tipo in ("alternativa", "vf"):
-        opciones = "ABCDE" if tipo == "alternativa" else "VF"
+    if tipo == "alternativa":
+        bruto = consultar(imagen,
+            'Lee una pregunta de selección múltiple. Devuelve un objeto JSON con "enunciado", '
+            '"seleccion" y "dudas". Copia literalmente el enunciado impreso completo, incluyendo '
+            'sus expresiones, bases, números y operadores. Usa dígitos normales para los '
+            'subíndices (2A₁₆ como 2A16). Excluye el número de pregunta y las opciones. '
+            'En "seleccion" indica la letra marcada a mano (A, B, C o D), o null si es '
+            'ambigua o ausente. Usa [?] donde el enunciado sea ilegible. No resuelvas la pregunta.',
+            modelo)
+        seleccion = str(bruto.get("seleccion") or "").strip().upper()
+        return {"seleccion": parte(seleccion if seleccion in ("A", "B", "C", "D") else None, bruto),
+                "enunciado": parte(bruto.get("enunciado"), bruto)}
+    if tipo == "vf":
+        opciones = "VF"
         bruto = consultar(imagen, f"Identifica la única opción marcada a mano ({', '.join(opciones)}). "
             'Devuelve JSON con "seleccion" y "dudas". Usa null si falta la marca, es múltiple o ambigua.', modelo)
         elegida = str(bruto.get("seleccion") or "").strip().upper()
@@ -238,7 +331,7 @@ def main():
         carpeta = next((p.parent for p in completadas if (p.parent / "temporales").is_dir()), None)
     if carpeta is None:
         ap.error("Indica --ejecucion con la carpeta que contiene los recortes.")
-    plantilla = carpeta / "plantilla.pdf"
+    plantilla = ruta_plantilla(carpeta)
     huella = hashlib.sha256(plantilla.read_bytes()).hexdigest()
     config = a.config or Path(__file__).resolve().with_name(f"regiones_{huella[:12]}.json")
     archivo = carpeta / "respuestas.json"

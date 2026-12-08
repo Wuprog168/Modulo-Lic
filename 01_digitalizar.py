@@ -1,12 +1,13 @@
 import argparse
 import json
-import shutil
 from pathlib import Path
 
 import cv2
 import fitz
 import numpy as np
-from PIL import Image
+from PIL import Image, features
+
+from almacenamiento import compartir_plantilla, guardar_webp
 
 
 ESCALA = 2.5
@@ -57,15 +58,20 @@ def main():
     parser.add_argument("--plantilla", required=True, type=Path)
     parser.add_argument("--escaneo", required=True, type=Path)
     parser.add_argument("--salida", required=True, type=Path)
+    parser.add_argument("--deposito-plantillas", type=Path)
+    parser.add_argument("--sin-temporales", action="store_true",
+                        help="Archivar solo trazos WebP y la referencia a la plantilla.")
     args = parser.parse_args()
+    if not features.check("webp"):
+        parser.error("Pillow debe tener soporte WebP.")
 
     carpeta = args.salida
     carpeta.mkdir(parents=True, exist_ok=False)
     temporales = carpeta / "temporales"
     trazos = carpeta / "trazos"
-    temporales.mkdir()
+    if not args.sin_temporales:
+        temporales.mkdir()
     trazos.mkdir()
-    shutil.copyfile(args.plantilla, carpeta / "plantilla.pdf")
 
     with fitz.open(args.plantilla) as base, fitz.open(args.escaneo) as leido:
         if len(base) != len(leido):
@@ -80,20 +86,19 @@ def main():
                 raise ValueError(f"Página {numero}: {error}") from error
 
             # Fuente común para las 17 lecturas.
-            Image.fromarray(alineada).save(
-                temporales / f"pagina_{numero:02}.png"
-            )
+            if not args.sin_temporales:
+                Image.fromarray(alineada).save(temporales / f"pagina_{numero:02}.png")
 
             # Oscurecimiento respecto de la plantilla, sin umbral binario.
             # Mantiene el lápiz tenue, aunque puede conservar ruido del papel.
             diferencia = cv2.subtract(plantilla, alineada)
-            Image.fromarray(diferencia).save(
-                trazos / f"pagina_{numero:02}.png"
-            )
+            guardar_webp(Image.fromarray(diferencia), trazos / f"pagina_{numero:02}.webp")
             print(f"Página {numero}/{len(base)} alineada.")
 
+    deposito = args.deposito_plantillas or carpeta.parent / "plantillas"
+    referencia = compartir_plantilla(args.plantilla, deposito, carpeta)
     (trazos / "formato.json").write_text(
-        json.dumps({"escala": ESCALA, "tipo": "diferencia_gris"}),
+        json.dumps({"escala": ESCALA, "tipo": "diferencia_gris", "extension": "webp", **referencia}),
         encoding="utf-8",
     )
 

@@ -6,6 +6,7 @@ from itertools import product
 import json
 from pathlib import Path
 import re
+import unicodedata
 
 
 def expresion(texto):
@@ -94,6 +95,35 @@ def comprobar(c, tipo, partes):
     return pendiente
 
 
+def normalizar_enunciado(texto):
+    texto = unicodedata.normalize("NFKD", texto.lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    texto = re.sub(r"^\s*[1-5]\s*[.)]\s*", "", texto)
+    texto = texto.translate(str.maketrans({"−": "-", "∼": "~", "∗": "*", "×": "*", "·": "*", "¬": "~"}))
+    return re.sub(r"[\s.,:;¿?¡!]+", "", texto)
+
+
+def partes_confirmadas(respuesta):
+    return {k: x["respuesta_validada"] for k, x in respuesta["partes"].items()
+            if x.get("decision_docente") in ("aceptada", "corregida")
+            and isinstance(x.get("respuesta_validada"), str)}
+
+
+def vincular_alternativas(preguntas, pauta):
+    referencias = {}
+    for pid, pregunta in pauta.items():
+        if pregunta["tipo"] != "alternativa":
+            continue
+        texto = normalizar_enunciado(pregunta.get("enunciado", ""))
+        if not texto or texto in referencias:
+            raise ValueError("La pauta necesita un enunciado distinto para cada alternativa.")
+        referencias[texto] = pid
+    return {
+        pid: referencias.get(normalizar_enunciado(partes_confirmadas(r).get("enunciado", "")))
+        for pid, r in preguntas.items() if r["tipo"] == "alternativa"
+    }
+
+
 def verificar(respuestas, pauta):
     if respuestas.get("estado") != "confirmada":
         raise ValueError("Primero confirma la revisión docente en el paso 04.")
@@ -101,19 +131,31 @@ def verificar(respuestas, pauta):
     if preguntas.keys() != pauta["preguntas"].keys():
         raise ValueError("Los identificadores de las dos entradas difieren: " +
                          ", ".join(sorted(preguntas.keys() ^ pauta["preguntas"].keys())))
+    vinculos = vincular_alternativas(preguntas, pauta["preguntas"])
+    conteo = Counter(vinculos.values())
     filas = {}
     for pid, p in pauta["preguntas"].items():
         r = preguntas[pid]
         if r["tipo"] != p["tipo"]:
             raise ValueError(f"Tipo de pregunta incompatible en {pid}")
-        partes = {k: x["respuesta_validada"] for k, x in r["partes"].items()
-                  if x.get("decision_docente") in ("aceptada", "corregida")
-                  and isinstance(x.get("respuesta_validada"), str)}
+        partes = partes_confirmadas(r)
+        if p["tipo"] == "alternativa":
+            vinculo = vinculos[pid]
+            if vinculo is None or conteo[vinculo] > 1:
+                motivo = ("Enunciado ausente o sin coincidencia" if vinculo is None
+                          else "El mismo enunciado aparece en varias posiciones")
+                filas[pid] = dict(tipo=p["tipo"], respuesta_validada=partes,
+                                  pregunta_pauta=None, criterios=[],
+                                  estado_comprobacion="revision", motivo=motivo)
+                continue
+            p = pauta["preguntas"][vinculo]
         criterios = [dict(c, comprobacion=comprobar(c, p["tipo"], partes)) for c in p["criterios"]]
         estados = {c["comprobacion"]["estado"] for c in criterios}
         estado = next(iter(estados)) if len(estados) == 1 else "mixto"
         filas[pid] = dict(tipo=p["tipo"], pagina_pauta=p["pagina"], respuesta_validada=partes,
                           criterios=criterios, estado_comprobacion=estado)
+        if pid in vinculos:
+            filas[pid]["pregunta_pauta"] = vinculos[pid]
     return dict(ejecucion=respuestas["evaluacion"], fuente_pauta=pauta["fuente"],
                 resumen=dict(Counter(r["estado_comprobacion"] for r in filas.values())), preguntas=filas)
 
@@ -134,7 +176,7 @@ def main():
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f"Error: {exc}\n")
     for pid, fila in informe["preguntas"].items():
-        print(pid, fila["estado_comprobacion"])
+        print(pid, fila.get("pregunta_pauta") or "", fila["estado_comprobacion"], fila.get("motivo", ""))
     print(f"Resultado: {salida}")
 
 

@@ -1,70 +1,35 @@
 # Modulo-Lic
 
-Prototipo de corrección asistida para evaluaciones manuscritas de Circuitos Digitales. El sistema procesa una prueba escaneada, permite revisar la transcripción y genera un informe con el puntaje propuesto sobre 25.
+Prototipo de revisión asistida de evaluaciones de Circuitos Digitales. Digitaliza el escaneo, lee las respuestas con Ollama, permite confirmar la transcripción y genera una propuesta de puntajes. La evaluación de desarrollos usa Gemini en modalidad sin RAG.
 
-## Flujo de trabajo
+## Ejecutar en Windows
 
-| Archivo | Función |
-|---|---|
-| `ejecutar_pipeline.ps1` | Inicia la digitalización y la lectura, y abre la revisión docente. |
-| `01_digitalizar.py` | Procesa el escaneo utilizando la plantilla en blanco. |
-| `02_preparar_respuestas.py` | Prepara las regiones correspondientes a las preguntas. |
-| `03_leer_respuestas.py` | Lee las respuestas con Qwen mediante Ollama y describe los dibujos manuscritos. |
-| `04_validar_lecturas.py` | Permite al docente aceptar o corregir la transcripción. |
-| `05_verificar_respuestas.py` | Comprueba las respuestas cerradas y las expresiones cortas con la pauta. Conserva los desarrollos completos para su evaluación. |
-| `07_evaluar_json.py` | Evalúa los desarrollos con Gemini según la rúbrica y genera el informe final. |
+1. Instala Python 3.11 y Ollama. Descarga el modelo con `ollama pull qwen3.5:4b`.
+2. Coloca localmente la plantilla en blanco `prueba_1A.pdf`, la pauta `pauta_evaluacion.json` y tus escaneos.
+3. Con Ollama abierto, ejecuta `Ejecutar.cmd`. El lanzador prepara el entorno virtual e instala las dependencias si hace falta.
+4. Selecciona un PDF y pulsa **Procesar prueba**. Confirma las regiones del escaneo y revisa la transcripción.
+5. Para generar los puntajes de los desarrollos, ingresa tu clave de Gemini en la interfaz. Consulta la salida en `Resultados/<prueba>`.
 
-## Archivos de entrada
+## Almacenamiento y auditoría
 
-El repositorio contiene el código. Para ejecutar la prueba de concepto, coloca estos archivos en tu copia local, junto a los archivos:
-
-- `Prueba.pdf`: escaneo de la evaluación respondida.
-- `prueba_1A.pdf`: plantilla en blanco de la misma evaluación.
-- `pauta_evaluacion.json`: pauta estructurada que utiliza el verificador.
-
-La versión actual está configurada para una evaluación de 17 preguntas: cinco alternativas, cinco respuestas cortas, cinco preguntas de verdadero/falso y dos desarrollos.
-
-## Ejecución en Windows
-
-Abre PowerShell en la carpeta del repositorio. Necesitas Python 3 y Ollama instalados.
-
-### 1. Preparar el entorno
+El sistema archiva los trazos en WebP sin pérdida y conserva una copia por plantilla distinta. Guarda `Resultados` completo al trasladar el archivo. Para reconstruir un PDF individual, abre PowerShell en la carpeta del proyecto.
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install opencv-python pymupdf numpy pillow requests streamlit
-ollama pull qwen3-vl:4b-instruct
+.\.venv\Scripts\python.exe .\recomponer.py --ejecucion ".\Resultados\PRUEBA1\datos\PRUEBA1" --salida ".\auditoria_PRUEBA1.pdf"
+.\.venv\Scripts\python.exe .\verificar_restauracion.py ".\Resultados2.zip" ".\Comprobacion_restauracion" --repeticiones 3
 ```
 
-### 2. Procesar el escaneo y revisar la lectura
+Usa rutas nuevas para las salidas. El verificador espera el respaldo de las diez pruebas de la evaluación, con los registros y las capas WebP en la estructura de `Resultados`. Comprueba la integridad de los archivos y la recomposición de las páginas.
 
-Con Ollama abierto, ejecuta:
+### Restaurar y verificar el respaldo en Windows
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\ejecutar_pipeline.ps1 -Escaneo ".\Prueba.pdf" -Plantilla ".\prueba_1A.pdf"
-```
+Coloca tu copia de `Resultados2.zip` sin descomprimir junto a `Comprobar.cmd`.
+Haz doble clic en `Comprobar.cmd`. Usa Python 3.11 o posterior e instala
+las dependencias de restauración si faltan. La comprobación funciona
+localmente y solo requiere el respaldo y los archivos del repositorio.
 
-Si se solicita, selecciona las regiones de respuesta. Al terminar la lectura, compara la transcripción con el escaneo y confirma las correcciones. Guarda la ruta del archivo `respuestas_validadas.json` de esa ejecución.
+El lanzador realiza tres restauraciones en carpetas nuevas y abre
+`Comprobacion_restauracion_<fecha>`. En `intento_1` quedan los PDF de
+auditoría y en `informe_restauracion.json` quedan los conteos y los tiempos.
 
-### 3. Verificar las respuestas
-
-```powershell
-$validada = Read-Host "Ruta de respuestas_validadas.json"
-.\.venv\Scripts\python.exe .\05_verificar_respuestas.py --respuestas "$validada" --pauta ".\pauta_evaluacion.json" --salida ".\verificacion_respuestas.json"
-```
-
-### 4. Generar el informe
-
-El paso `07` utiliza Gemini y requiere que el entorno del equipo tenga configurada la variable `GEMINI_API_KEY`. La clave es privada y debe mantenerse fuera del repositorio.
-
-```powershell
-.\.venv\Scripts\python.exe .\07_evaluar_json.py --verificacion ".\verificacion_respuestas.json"
-```
-
-## Resultados
-
-Cada ejecución del evaluador genera dos archivos con la misma marca de tiempo:
-
-- **TXT:** resumen de los puntajes por sección y total propuesto sobre 25.
-- **JSON:** detalle por criterio, evidencia de la respuesta y justificación del puntaje.
-
+Para digitalizar por separado, ejecuta `01_digitalizar.py --help`. La opción `--sin-temporales` archiva las capas sin escribir las páginas alineadas en PNG.
